@@ -13,10 +13,11 @@
 const cv=document.getElementById('c'),ctx=cv.getContext('2d');let W,H;
 const rs=()=>{W=cv.width=innerWidth;H=cv.height=innerHeight};addEventListener('resize',rs);rs();
 const endpoint=location.protocol==='https:'?'wss://'+location.host:'ws://'+location.host;
-let room,keys={},ping=0,seq=0,joy={x:0,y:0},me=null,acc={x:0,z:0},corr={x:0,z:0};
-const pending=[],snaps={};let lastTick=-1,lastFrame=performance.now(),lastSnapT=0,bufMs=120,jitter=0,maxGap=0,gaps=0,clockOff=null;
+let room,keys={},ping=0,seq=0,joy={x:0,y:0},me=null,acc={x:0,z:0},accT=0,corr={x:0,z:0};
+const STEP=1/30,pending=[],snaps={};let lastTick=-1,lastFrame=performance.now(),lastSnapT=0,bufMs=120,jitter=0,maxGap=0,gaps=0,clockOff=null;
 (async()=>{try{room=await new Colyseus.Client(endpoint).joinOrCreate('rif');
  document.getElementById('hud').firstChild.textContent='В комнате '+room.roomId+' · id '+room.sessionId.slice(0,6)+' ';
+ room.onStateChange(s=>sample(s,performance.now()));
  setInterval(()=>room.send('ping',Date.now()),1000);
  room.onMessage('pong',t=>ping=Date.now()-t);
 }catch(e){document.getElementById('hud').textContent='Ошибка: '+e.message}})();
@@ -35,18 +36,16 @@ joyEl.addEventListener('pointermove',e=>{if(e.pointerId!==joyId)return;const r=j
 const joyEnd=()=>{joyId=null;joy.x=joy.y=0;stick.style.left='35px';stick.style.top='35px'};
 joyEl.addEventListener('pointerup',joyEnd);joyEl.addEventListener('pointercancel',joyEnd);
 setInterval(()=>{if(!room||!room.state.players)return;const p=room.state.players.get(room.sessionId);if(!p)return;
- if(acc.x||acc.z){const inp={seq:++seq,dx:acc.x,dz:acc.z};pending.push(inp);
-  room.send('move',{dx:acc.x,dz:acc.z,yaw:Math.atan2(acc.x,acc.z),tool:'hook',seq:inp.seq});acc={x:0,z:0}}
  while(pending.length&&pending[0].seq<=p.seq)pending.shift();
- let x=p.x,z=p.z;for(const i of pending){x+=i.dx;z+=i.dz}
+ let x=p.x+acc.x,z=p.z+acc.z;for(const i of pending){x+=i.dx;z+=i.dz}
  if(!me)me={x,z};corr={x:x-me.x,z:z-me.z};
  if(Math.hypot(corr.x,corr.z)>1.5){me.x=x;me.z=z;corr={x:0,z:0}}
 },33);
 function sample(s,now){if(s.tick===lastTick)return;lastTick=s.tick;
- const st=s.tick*33.333,off=now-st;
+ const st=s.time,off=now-st;
  if(clockOff===null||off<clockOff)clockOff=off;else clockOff+=(off-clockOff)*0.002;
  if(lastSnapT){const gap=now-lastSnapT;jitter=jitter*0.9+Math.abs(gap-33)*0.1;
-  bufMs=Math.max(90,Math.min(300,90+jitter*3));if(gap>90)gaps++;if(gap>maxGap)maxGap=gap}lastSnapT=now;
+  bufMs+=(Math.max(100,Math.min(300,100+jitter*3))-bufMs)*0.05;if(gap>90)gaps++;if(gap>maxGap)maxGap=gap}lastSnapT=now;
  now=st;
  s.players.forEach((pl,id)=>{if(id===room.sessionId)return;const b=snaps[id]=snaps[id]||[];b.push({t:now,x:pl.x,z:pl.z});while(b.length>24)b.shift()});
  s.loot.forEach((l,id)=>{const b=snaps['L'+id]=snaps['L'+id]||[];b.push({t:now,x:l.x,z:l.z,y:l.y,rot:l.rot});while(b.length>24)b.shift()})}
@@ -61,8 +60,11 @@ function draw(){requestAnimationFrame(draw);const now=performance.now(),dt=Math.
  if(room&&room.state.players){
   if(me){const vx=((keys.KeyD?1:0)-(keys.KeyA?1:0)+joy.x)*3.6,vz=((keys.KeyS?1:0)-(keys.KeyW?1:0)+joy.y)*3.6;
    me.x+=vx*dt;me.z+=vz*dt;acc.x+=vx*dt;acc.z+=vz*dt;
-   const k=1-Math.exp(-dt*6);me.x+=corr.x*k;me.z+=corr.z*k;corr.x*=1-k;corr.z*=1-k}
-  sample(room.state,now)}
+   const k=1-Math.exp(-dt*6);me.x+=corr.x*k;me.z+=corr.z*k;corr.x*=1-k;corr.z*=1-k;
+   accT+=dt;
+   if(accT>=STEP){const q=STEP/accT,dx=acc.x*q,dz=acc.z*q;acc.x-=dx;acc.z-=dz;accT-=STEP;
+    if(dx||dz){pending.push({seq:++seq,dx,dz});
+     room.send('move',{dx,dz,yaw:Math.atan2(dx,dz),tool:'hook',seq})}}}}
  ctx.fillStyle='#14506e';ctx.fillRect(0,0,W,H);if(!room||!room.state.players)return;
  const s=room.state,px=x=>W/2+(x-s.raftX)*28,pz=z=>H/2+(z-s.raftZ)*28;
  s.tiles.forEach(t=>{ctx.fillStyle=t.kind==='lantern'?'#a8743c':'#8a5a30';ctx.fillRect(px(s.raftX+t.gx)-14,pz(s.raftZ+t.gz)-14,28,28);
