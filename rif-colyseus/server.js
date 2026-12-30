@@ -30,7 +30,7 @@ class RifRoom extends Room{
  onCreate(options={}){
   this.maxClients=4;
   this.code=String(options.code||'').replace(/\D/g,'').slice(0,6)||String(Math.floor(100000+Math.random()*900000));
-  this.hostId=null;this.names=new Map();this.lastRaft=null;
+  this.hostId=null;this.names=new Map();this.lastRaft=null;this.latestInputs=new Map();this._loggedInput=false;
   this.setMetadata({code:this.code});roomRegistry.set(this.code,this);
   const playerList=()=>this.clients.map(c=>({id:c.sessionId,name:this.names.get(c.sessionId)||'Выживший',host:c.sessionId===this.hostId}));
   const sendMsg=(c,m)=>{try{c.send('msg',m)}catch(e){}};
@@ -43,7 +43,15 @@ class RifRoom extends Room{
     counters[type]=(counters[type]||0)+1;
     if(counters[type]===1||counters[type]%300===0)console.log('relay',type,'via',channel,'count',counters[type],'from',client.sessionId,'host',this.hostId);
     const sendTo=(c,payload)=>{try{c.send(channel,payload)}catch(e){}};
-    if(type==='input'){const h=this.clients.find(c=>c.sessionId===this.hostId);if(h&&h!==client)sendTo(h,{...m,from:client.sessionId});return}
+    if(type==='input'){
+      const st=(m&&m.state&&typeof m.state==='object')?m.state:m;
+      if(!this._loggedInput){this._loggedInput=true;console.log('input keys',Object.keys(m||{}),'state keys',Object.keys(st||{}),'raft',JSON.stringify((st&&st.raft)||m.raft||null))}
+      this.latestInputs.set(client.sessionId,st);
+      const p=this.state&&this.state.players.get(client.sessionId);
+      if(p&&st){if(Number.isFinite(st.x))p.x=st.x;if(Number.isFinite(st.y))p.y=st.y;if(Number.isFinite(st.z))p.z=st.z;if(Number.isFinite(st.f))p.yaw=st.f;if(Number.isFinite(st.yaw))p.yaw=st.yaw}
+      const raft=(st&&st.raft)||m.raft;
+      if(raft&&Number.isFinite(raft.x)&&Number.isFinite(raft.z)&&!raftBlocked(raft)){this.lastRaft=raft;if(this.state){this.state.raftX=raft.x;this.state.raftZ=raft.z;this.state.raftYaw=raft.yaw||0}}
+      const h=this.clients.find(c=>c.sessionId===this.hostId);if(h&&h!==client)sendTo(h,{...m,from:client.sessionId});return}
     if(type==='snapshot'){
       if(m.raft&&!raftBlocked(m.raft))this.lastRaft=m.raft;
       else if(m.raft&&this.lastRaft)m={...m,raft:{...m.raft,x:this.lastRaft.x,z:this.lastRaft.z,yaw:this.lastRaft.yaw}};
@@ -104,11 +112,19 @@ class RifRoom extends Room{
   this.state.loot.forEach(l=>{if(Math.abs(l.vx)+Math.abs(l.vy)+Math.abs(l.vz)<0.01&&l.y<=0.2)return;
    l.vy-=9.8*dt;l.x+=l.vx*dt;l.y+=l.vy*dt;l.z+=l.vz*dt;l.rot+=dt*4;
    if(l.y<0.2){l.y=0.2;l.vy*=-0.35;l.vx*=0.7;l.vz*=0.7;if(Math.abs(l.vy)<0.4)l.vy=0}});
-  this.state.time=performance.now();this.broadcastPatch();
+  this.state.time=performance.now();
+  if(this.latestInputs&&this.latestInputs.size){
+    const players={};this.latestInputs.forEach((st,id)=>players[id]=st);
+    const hostSt=this.latestInputs.get(this.hostId)||{};
+    const snap={type:'snapshot',players,raft:this.lastRaft||hostSt.raft||{x:this.state.raftX,y:0,z:this.state.raftZ,yaw:this.state.raftYaw,roll:0,pitch:0,tiles:hostSt.tiles||null},
+      paused:!!hostSt.paused,weather:hostSt.weather,hour:hostSt.hour,hostTime:this.state.time,t:Date.now(),tick:this.state.tick};
+    this.broadcast('snapshot',snap);
+  }
+  this.broadcastPatch();
  }
  onDispose(){if(roomRegistry.get(this.code)===this)roomRegistry.delete(this.code)}
  onJoin(c,options={}){if(options&&options.name)this.names.set(c.sessionId,String(options.name).slice(0,24));if(!this.hostId)this.hostId=c.sessionId;const p=new Player();p.x=this.state.raftX;p.z=this.state.raftZ;this.state.players.set(c.sessionId,p);console.log('join',c.sessionId)}
- onLeave(c){const wasHost=c.sessionId===this.hostId;this.state.players.delete(c.sessionId);this.queues.delete(c.sessionId);this.names.delete(c.sessionId);if(wasHost){this._broadcastMsg({type:'room_closed'});this.disconnect()}else{this._broadcastMsg({type:'player_left',id:c.sessionId});this._broadcastMsg({type:'players',players:this._playerList()})}}
+ onLeave(c){const wasHost=c.sessionId===this.hostId;this.state.players.delete(c.sessionId);this.queues.delete(c.sessionId);this.names.delete(c.sessionId);if(this.latestInputs)this.latestInputs.delete(c.sessionId);if(wasHost){this._broadcastMsg({type:'room_closed'});this.disconnect()}else{this._broadcastMsg({type:'player_left',id:c.sessionId});this._broadcastMsg({type:'players',players:this._playerList()})}}
 }
 const app=express();app.use(cors({origin:['https://imapo-dev.github.io','http://localhost:5173','http://127.0.0.1:5173'],credentials:true}));app.options('*',cors({origin:['https://imapo-dev.github.io','http://localhost:5173','http://127.0.0.1:5173'],credentials:true}));app.use(express.json());
 app.get('/health',(req,res)=>res.json({ok:true,uptime:process.uptime()}));
