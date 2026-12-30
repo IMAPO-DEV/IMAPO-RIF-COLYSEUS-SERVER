@@ -30,7 +30,7 @@ class RifRoom extends Room{
  onCreate(options={}){
   this.maxClients=4;
   this.code=String(options.code||'').replace(/\D/g,'').slice(0,6)||String(Math.floor(100000+Math.random()*900000));
-  this.hostId=null;this.names=new Map();this.lastRaft=null;this.latestInputs=new Map();this._loggedInput=false;
+  this.hostId=null;this.names=new Map();this.lastRaft=null;this.latestInputs=new Map();this._loggedInput=false;this.version=null;
   this.setMetadata({code:this.code});roomRegistry.set(this.code,this);
   const playerList=()=>this.clients.map(c=>({id:c.sessionId,name:this.names.get(c.sessionId)||'Выживший',host:c.sessionId===this.hostId}));
   const sendMsg=(c,m)=>{try{c.send('msg',m)}catch(e){}};
@@ -46,6 +46,9 @@ class RifRoom extends Room{
     if(type==='input'){
       const st=(m&&m.state&&typeof m.state==='object')?m.state:m;
       if(!this._loggedInput){this._loggedInput=true;console.log('input keys',Object.keys(m||{}),'state keys',Object.keys(st||{}),'raft',JSON.stringify((st&&st.raft)||m.raft||null))}
+      const ver=(st&&st.version)||m.version;
+      if(ver&&!this.version){this.version=ver;console.log('version',ver)}
+      if(this.version&&st&&!st.version)st.version=this.version;
       this.latestInputs.set(client.sessionId,st);
       const p=this.state&&this.state.players.get(client.sessionId);
       if(p&&st){if(Number.isFinite(st.x))p.x=st.x;if(Number.isFinite(st.y))p.y=st.y;if(Number.isFinite(st.z))p.z=st.z;if(Number.isFinite(st.f))p.yaw=st.f;if(Number.isFinite(st.yaw))p.yaw=st.yaw}
@@ -116,7 +119,7 @@ class RifRoom extends Room{
   if(this.latestInputs&&this.latestInputs.size){
     const players={};this.latestInputs.forEach((st,id)=>players[id]=st);
     const hostSt=this.latestInputs.get(this.hostId)||{};
-    const snap={type:'snapshot',players,raft:this.lastRaft||hostSt.raft||{x:this.state.raftX,y:0,z:this.state.raftZ,yaw:this.state.raftYaw,roll:0,pitch:0,tiles:hostSt.tiles||null},
+    const snap={type:'snapshot',version:this.version||hostSt.version||null,players,raft:this.lastRaft||hostSt.raft||{x:this.state.raftX,y:0,z:this.state.raftZ,yaw:this.state.raftYaw,roll:0,pitch:0,tiles:hostSt.tiles||null},
       paused:!!hostSt.paused,weather:hostSt.weather,hour:hostSt.hour,hostTime:this.state.time,t:Date.now(),tick:this.state.tick};
     this.broadcast('snapshot',snap);
   }
