@@ -1,20 +1,11 @@
 <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no"><title>RIF Colyseus test</title>
-<style>body{margin:0;background:#0b2a3a;color:#fff;font-family:sans-serif;overflow:hidden;touch-action:none}canvas{display:block}
-#hud{z-index:10;position:fixed;left:10px;top:10px;background:#0008;padding:10px;border-radius:10px;font-size:14px}
-.btn{z-index:10;position:fixed;right:16px;width:64px;height:64px;border-radius:50%;background:#fff3;border:2px solid #fff8;color:#fff;font-size:22px}
-#bf{bottom:96px}#bt{bottom:20px}
-#joy{z-index:10;position:fixed;left:20px;bottom:20px;width:120px;height:120px;border-radius:50%;background:#fff2;border:2px solid #fff6}
-#stick{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:#fff7}</style>
-<div id="hud">Подключение…<br>WASD / джойстик · F бросить · T плитка · клик по воде грести</div>
-<canvas id="c"></canvas><div id="joy"><div id="stick"></div></div>
-<button class="btn" id="bf">F</button><button class="btn" id="bt">T</button>
+<style>body{touch-action:none;overflow:hidden;margin:0;background:#0b2a3a;color:#fff;font-family:sans-serif}canvas{display:block}#hud{z-index:10;position:fixed;left:10px;top:10px;background:#0008;padding:10px;border-radius:10px}.btn{z-index:10;position:fixed;right:16px;width:64px;height:64px;border-radius:50%;background:#fff3;border:2px solid #fff8;color:#fff;font-size:22px}#bf{bottom:96px}#bt{bottom:20px}#joy{z-index:10;position:fixed;left:20px;bottom:20px;width:120px;height:120px;border-radius:50%;background:#fff2;border:2px solid #fff6}#stick{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:#fff7}</style>
+<div id="hud">Подключение…<br>WASD движение · F бросить лут · T плитка рядом · ЛКМ по воде грести</div><canvas id="c"></canvas><div id="joy"><div id="stick"></div></div><button class="btn" id="bf">F</button><button class="btn" id="bt">T</button>
 <script src="https://unpkg.com/colyseus.js@^0.16.0/dist/colyseus.js"></script>
 <script>
 const cv=document.getElementById('c'),ctx=cv.getContext('2d');let W,H;const rs=()=>{W=cv.width=innerWidth;H=cv.height=innerHeight};addEventListener('resize',rs);rs();
 const endpoint=location.protocol==='https:'?'wss://'+location.host:'ws://'+location.host;
-let room,keys={},ping=0,seq=0,joy={x:0,y:0};
-let me=null; // predicted own position
-const remote={}; // interpolated positions by id
+let room,keys={},ping=0,seq=0,joy={x:0,y:0},me=null;const remote={},pending=[];
 (async()=>{try{room=await new Colyseus.Client(endpoint).joinOrCreate('rif');
  document.getElementById('hud').firstChild.textContent='В комнате '+room.roomId+' · id '+room.sessionId.slice(0,6)+' ';
  setInterval(()=>room.send('ping',Date.now()),1000);
@@ -22,37 +13,30 @@ const remote={}; // interpolated positions by id
 }catch(e){document.getElementById('hud').textContent='Ошибка: '+e.message}})();
 addEventListener('keydown',e=>{keys[e.code]=1;if(!room)return;
  if(e.code==='KeyF')room.send('throw',{kind:'wood',vx:4,vz:0,vy:3});
- if(e.code==='KeyT')room.send('tile',{gx:room.state.tiles.size,gz:0,kind:'lantern',rot:0})});
+ if(e.code==='KeyT'){const n=room.state.tiles.size;room.send('tile',{gx:n,gz:0,kind:'lantern',rot:0})}});
 addEventListener('keyup',e=>keys[e.code]=0);
+cv.onclick=e=>{if(room)room.send('row',{angle:Math.atan2(e.clientX-W/2,e.clientY-H/2)})};
 document.getElementById('bf').onclick=()=>room&&room.send('throw',{kind:'wood',vx:4,vz:0,vy:3});
 document.getElementById('bt').onclick=()=>room&&room.send('tile',{gx:room.state.tiles.size,gz:0,kind:'lantern',rot:0});
-cv.onclick=e=>{if(room)room.send('row',{angle:Math.atan2(e.clientX-W/2,e.clientY-H/2)})};
-// touch joystick
 const joyEl=document.getElementById('joy'),stick=document.getElementById('stick');let joyId=null;
 joyEl.addEventListener('pointerdown',e=>{joyId=e.pointerId;joyEl.setPointerCapture(joyId)});
-joyEl.addEventListener('pointermove',e=>{if(e.pointerId!==joyId)return;const r=joyEl.getBoundingClientRect();
- let dx=e.clientX-(r.left+60),dy=e.clientY-(r.top+60);const m=Math.hypot(dx,dy);if(m>40){dx*=40/m;dy*=40/m}
- joy.x=dx/40;joy.y=dy/40;stick.style.left=(35+dx)+'px';stick.style.top=(35+dy)+'px'});
+joyEl.addEventListener('pointermove',e=>{if(e.pointerId!==joyId)return;const r=joyEl.getBoundingClientRect();let dx=e.clientX-(r.left+60),dy=e.clientY-(r.top+60);const m=Math.hypot(dx,dy);if(m>40){dx*=40/m;dy*=40/m}joy.x=dx/40;joy.y=dy/40;stick.style.left=(35+dx)+'px';stick.style.top=(35+dy)+'px'});
 const joyEnd=()=>{joyId=null;joy.x=joy.y=0;stick.style.left='35px';stick.style.top='35px'};
 joyEl.addEventListener('pointerup',joyEnd);joyEl.addEventListener('pointercancel',joyEnd);
-// movement: predict locally at once, server confirms
 setInterval(()=>{if(!room||!room.state.players)return;const p=room.state.players.get(room.sessionId);if(!p)return;
- if(!me)me={x:p.x,z:p.z};
- let dx=((keys.KeyD?1:0)-(keys.KeyA?1:0)+joy.x)*0.18,dz=((keys.KeyS?1:0)-(keys.KeyW?1:0)+joy.y)*0.18;
- if(dx||dz){me.x+=dx;me.z+=dz;room.send('move',{dx,dz,yaw:Math.atan2(dx,dz),tool:'hook',seq:++seq})}
- // gentle reconciliation toward server truth
- me.x+=(p.x-me.x)*0.08;me.z+=(p.z-me.z)*0.08;
-},50);
+ let dx=((keys.KeyD?1:0)-(keys.KeyA?1:0)+joy.x)*0.12,dz=((keys.KeyS?1:0)-(keys.KeyW?1:0)+joy.y)*0.12;
+ if(dx||dz){const inp={seq:++seq,dx,dz};pending.push(inp);room.send('move',{dx,dz,yaw:Math.atan2(dx,dz),tool:'hook',seq:inp.seq})}
+ while(pending.length&&pending[0].seq<=p.seq)pending.shift();
+ let x=p.x,z=p.z;for(const i of pending){x+=i.dx;z+=i.dz}
+ if(!me)me={x,z};
+ if(Math.hypot(x-me.x,z-me.z)>1.5){me.x=x;me.z=z}else{me.x+=(x-me.x)*0.35;me.z+=(z-me.z)*0.35}
+},33);
 function draw(){requestAnimationFrame(draw);ctx.fillStyle='#14506e';ctx.fillRect(0,0,W,H);if(!room||!room.state.players)return;
  const s=room.state,px=x=>W/2+(x-s.raftX)*28,pz=z=>H/2+(z-s.raftZ)*28;
  s.tiles.forEach(t=>{ctx.fillStyle=t.kind==='lantern'?'#a8743c':'#8a5a30';ctx.fillRect(px(s.raftX+t.gx)-14,pz(s.raftZ+t.gz)-14,28,28);
   if(t.kind==='lantern'){ctx.fillStyle='#ffd97a';ctx.beginPath();ctx.arc(px(s.raftX+t.gx),pz(s.raftZ+t.gz),5,0,7);ctx.fill()}});
  s.loot.forEach(l=>{ctx.save();ctx.translate(px(l.x),pz(l.z)-l.y*10);ctx.rotate(l.rot);ctx.fillStyle='#d8b06a';ctx.fillRect(-7,-4,14,8);ctx.restore()});
- s.players.forEach((p,id)=>{let x,z;
-  if(id===room.sessionId&&me){x=me.x;z=me.z}
-  else{if(!remote[id])remote[id]={x:p.x,z:p.z};remote[id].x+=(p.x-remote[id].x)*0.25;remote[id].z+=(p.z-remote[id].z)*0.25;x=remote[id].x;z=remote[id].z}
-  ctx.fillStyle=id===room.sessionId?'#ffe27a':'#fff';ctx.beginPath();ctx.arc(px(x),pz(z),11,0,7);ctx.fill();
-  ctx.fillStyle='#111';ctx.fillRect(px(x)-3,pz(z)-4,2,2);ctx.fillRect(px(x)+2,pz(z)-4,2,2)});
+ s.players.forEach((p,id)=>{let x,z;if(id===room.sessionId&&me){x=me.x;z=me.z}else{if(!remote[id])remote[id]={x:p.x,z:p.z};remote[id].x+=(p.x-remote[id].x)*0.3;remote[id].z+=(p.z-remote[id].z)*0.3;x=remote[id].x;z=remote[id].z}ctx.fillStyle=id===room.sessionId?'#ffe27a':'#fff';ctx.beginPath();ctx.arc(px(x),pz(z),11,0,7);ctx.fill();ctx.fillStyle='#111';ctx.fillRect(px(x)-3,pz(z)-4,2,2);ctx.fillRect(px(x)+2,pz(z)-4,2,2)});
  ctx.fillStyle='#fff';ctx.font='14px sans-serif';ctx.fillText('ping '+ping+' ms · игроков '+s.players.size+' · лута '+s.loot.size+' · плиток '+s.tiles.size+' · tick '+s.tick,12,H-14)}
 draw();
 </script>

@@ -13,7 +13,7 @@ defineTypes(State,{players:{map:Player},loot:{map:Loot},tiles:{map:Tile},raftX:'
 let lootId=1;
 class RifRoom extends Room{
  onCreate(){
-  this.maxClients=4; this.setState(new State()); this.setPatchRate(50);
+  this.maxClients=4; this.setState(new State()); this.setPatchRate(33);
   const t=new Tile(); this.state.tiles.set('0,0',t);
   for(let i=0;i<8;i++){const l=new Loot();l.x=Math.cos(i)*4;l.z=Math.sin(i)*4;l.y=0.2;this.state.loot.set(String(lootId++),l)}
   this.onMessage('move',(c,m)=>{const p=this.state.players.get(c.sessionId);if(!p)return;
@@ -33,7 +33,7 @@ class RifRoom extends Room{
     this.state.tiles.set(key,t)});
   this.onMessage('row',(c,m)=>{const a=+m.angle||0;this.state.raftX+=Math.sin(a)*0.6;this.state.raftZ+=Math.cos(a)*0.6});
   this.onMessage('ping',(c,m)=>c.send('pong',m));
-  this.setSimulationInterval(dt=>this.update(dt/1000),50);
+  this.setSimulationInterval(dt=>this.update(dt/1000),33);
  }
  update(dt){this.state.tick++;
   this.state.loot.forEach(l=>{if(Math.abs(l.vx)+Math.abs(l.vy)+Math.abs(l.vz)<0.01&&l.y<=0.2)return;
