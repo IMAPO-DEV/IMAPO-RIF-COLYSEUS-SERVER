@@ -118,7 +118,7 @@ class RifRoom extends Room{
    if(l.y<0.2){l.y=0.2;l.vy*=-0.35;l.vx*=0.7;l.vz*=0.7;if(Math.abs(l.vy)<0.4)l.vy=0}});
   this.state.time=performance.now();
   if(this.latestInputs&&this.latestInputs.size){
-    const players={};this.latestInputs.forEach((st,id)=>players[id]={...st,id,name:this.names.get(id)||'Выживший',clothing:st.clothing||{}});
+    const players={};this.latestInputs.forEach((st,id)=>players[id]={...st,id,name:this.names.get(id)||'Выживший',clothing:(st.clothing&&Number.isFinite(st.clothing.variant))?st.clothing:{item:'shirt',variant:id===this.hostId?0:1}});
     const hostSt=this.latestInputs.get(this.hostId)||{};
     const snap={type:'snapshot',version:this.version||hostSt.version||null,from:this.hostId,hostId:this.hostId,host:this.hostId,players,
       hostTime:this.state.time,t:Date.now(),tick:this.state.tick};
