@@ -25,13 +25,13 @@ function raftBlocked(r){if(!r||![r.x,r.z,r.yaw].every(Number.isFinite))return tr
   for(const p of [[cx-h,cz-h],[cx+h,cz-h],[cx-h,cz+h],[cx+h,cz+h],[cx,cz-h],[cx,cz+h]])
    sev=Math.max(sev,G8(r.x+p[0]*cs+p[1]*sn,r.z-p[0]*sn+p[1]*cs));}
  return sev>-0.32}
-let lootId=1;
+let lootId=1;const roomRegistry=new Map();
 class RifRoom extends Room{
  onCreate(options={}){
   this.maxClients=4;
   this.code=String(options.code||'').replace(/\D/g,'').slice(0,6)||String(Math.floor(100000+Math.random()*900000));
   this.hostId=null;this.names=new Map();this.lastRaft=null;
-  this.setMetadata({code:this.code});
+  this.setMetadata({code:this.code});roomRegistry.set(this.code,this);
   const playerList=()=>this.clients.map(c=>({id:c.sessionId,name:this.names.get(c.sessionId)||'Выживший',host:c.sessionId===this.hostId}));
   const sendMsg=(c,m)=>{try{c.send('msg',m)}catch(e){}};
   const broadcastMsg=(m,except)=>{for(const c of this.clients)if(c!==except)sendMsg(c,m)};
@@ -50,7 +50,7 @@ class RifRoom extends Room{
   };
   this.onMessage('ready',(client,m={})=>{
     if(m&&m.name)this.names.set(client.sessionId,String(m.name).slice(0,24));
-    if(m&&m.code)this.code=String(m.code).replace(/\D/g,'').slice(0,6)||this.code;
+    if(m&&m.code){const nc=String(m.code).replace(/\D/g,'').slice(0,6);if(nc&&nc!==this.code){roomRegistry.delete(this.code);this.code=nc;this.setMetadata({code:nc});roomRegistry.set(nc,this)}}
     const wantHost=!!(m&&(m.create||m.host||m.isHost));
     if(!this.hostId||wantHost&&this.clients.length===1)this.hostId=client.sessionId;
     const isHost=client.sessionId===this.hostId;
@@ -101,11 +101,19 @@ class RifRoom extends Room{
    if(l.y<0.2){l.y=0.2;l.vy*=-0.35;l.vx*=0.7;l.vz*=0.7;if(Math.abs(l.vy)<0.4)l.vy=0}});
   this.state.time=performance.now();this.broadcastPatch();
  }
+ onDispose(){if(roomRegistry.get(this.code)===this)roomRegistry.delete(this.code)}
  onJoin(c,options={}){if(options&&options.name)this.names.set(c.sessionId,String(options.name).slice(0,24));if(!this.hostId)this.hostId=c.sessionId;const p=new Player();p.x=this.state.raftX;p.z=this.state.raftZ;this.state.players.set(c.sessionId,p);console.log('join',c.sessionId)}
  onLeave(c){const wasHost=c.sessionId===this.hostId;this.state.players.delete(c.sessionId);this.queues.delete(c.sessionId);this.names.delete(c.sessionId);if(wasHost){this._broadcastMsg({type:'room_closed'});this.disconnect()}else{this._broadcastMsg({type:'player_left',id:c.sessionId});this._broadcastMsg({type:'players',players:this._playerList()})}}
 }
 const app=express();app.use(cors({origin:['https://imapo-dev.github.io','http://localhost:5173','http://127.0.0.1:5173'],credentials:true}));app.options('*',cors({origin:['https://imapo-dev.github.io','http://localhost:5173','http://127.0.0.1:5173'],credentials:true}));app.use(express.json());
 app.get('/health',(req,res)=>res.json({ok:true,uptime:process.uptime()}));
+
+const roomInfo=r=>({roomId:r.roomId,name:'rif',clients:r.clients.length,maxClients:r.maxClients,locked:false,private:false,metadata:{code:r.code},code:r.code});
+app.get(['/matchmake/rooms/rif','/rooms/rif','/rooms'],(req,res)=>res.json([...roomRegistry.values()].map(roomInfo)));
+app.get(['/room/:code','/find/:code','/lookup/:code','/rooms/code/:code'],(req,res)=>{
+ const r=roomRegistry.get(String(req.params.code).replace(/\D/g,''));
+ if(!r)return res.status(404).json({error:'room_not_found'});
+ res.json(roomInfo(r))});
 app.use(express.static('public'));
 const server=http.createServer(app);
 const gameServer=new Server({transport:new WebSocketTransport({server})});
