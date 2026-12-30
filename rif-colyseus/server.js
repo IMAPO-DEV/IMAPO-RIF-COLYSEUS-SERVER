@@ -134,10 +134,10 @@ class RifRoom extends Room{
     loot:this.loot,players,t:Date.now()});
  }
 }
-const app=express();app.use(cors());app.use(express.json());
+const app=express();app.use(cors({origin:true,credentials:true}));app.options('*',cors({origin:true,credentials:true}));app.use(express.json());
 app.get('/health',(req,res)=>res.json({ok:true,uptime:process.uptime()}));
 const server=http.createServer(app);
-const gameServer=new Server({transport:new WebSocketTransport({server})});
+const gameServer=new Server({express:app,transport:new WebSocketTransport({server})});
 gameServer.define('rif',RifRoom);
 const port=process.env.PORT||2567;
 server.listen(port,()=>console.log('RIF Colyseus stage1 on',port));
