@@ -1,59 +1,61 @@
 
-const http=require('http');const {WebSocketServer}=require('ws');
-const c8={x:13,z:-4,rx:11,rz:8.5};
-const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
-const V8=(a,b,v)=>{let e=clamp((v-a)/(b-a),0,1);return e*e*(3-2*e)};
-const fJ=(x,z)=>(Math.sin(x*1.7+z*0.6)*0.5+Math.sin(z*2.3-x*0.8)*0.35+Math.sin((x+z)*0.9)*0.45)/1.3;
-function G8(x,z){let j=(x-c8.x)/c8.rx,e=(z-c8.z)/c8.rz,d=Math.hypot(j,e);
- return -1.85+Math.pow(Math.max(0,1-d*d),1.35)*4.4+1.5*Math.exp(-((x-15.5)**2+(z+6.5)**2)/16)
- +fJ(x*0.55,z*0.55)*0.55*V8(1,0.35,d)+2.5*Math.exp(-((x+19)**2+(z+15)**2)/20)}
-const TILE=1.47;
-function raftBlocked(r){
- if(!r||![r.x,r.z,r.yaw].every(Number.isFinite))return true;
- const tiles=Array.isArray(r.tiles)&&r.tiles.length?r.tiles:[{gx:-.5,gz:-.5}];
- const cs=Math.cos(r.yaw),sn=Math.sin(r.yaw);let sev=-99;
- for(const t of tiles){const cx=t.gx*TILE,cz=t.gz*TILE,h=TILE/2-0.08;
-  for(const p of [[cx-h,cz-h],[cx+h,cz-h],[cx-h,cz+h],[cx+h,cz+h],[cx,cz-h],[cx,cz+h]]){
-   sev=Math.max(sev,G8(r.x+p[0]*cs+p[1]*sn,r.z-p[0]*sn+p[1]*cs));}}
- return sev>-0.32;
+const express=require('express'); const cors=require('cors'); const http=require('http');
+const {Server,Room}=require('colyseus'); const {WebSocketTransport}=require('@colyseus/ws-transport');
+const {Schema,MapSchema,defineTypes}=require('@colyseus/schema');
+class Player extends Schema{constructor(){super();this.x=0;this.y=1;this.z=0;this.yaw=0;this.tool='';this.seq=0}}
+defineTypes(Player,{x:'number',y:'number',z:'number',yaw:'number',tool:'string',seq:'number'});
+class Loot extends Schema{constructor(){super();this.kind='wood';this.x=0;this.y=0;this.z=0;this.vx=0;this.vy=0;this.vz=0;this.rot=0;this.count=1}}
+defineTypes(Loot,{kind:'string',x:'number',y:'number',z:'number',vx:'number',vy:'number',vz:'number',rot:'number',count:'number'});
+class Tile extends Schema{constructor(){super();this.gx=0;this.gz=0;this.kind='wood';this.rot=0}}
+defineTypes(Tile,{gx:'number',gz:'number',kind:'string',rot:'number'});
+class State extends Schema{constructor(){super();this.players=new MapSchema();this.loot=new MapSchema();this.tiles=new MapSchema();this.raftX=0;this.raftZ=0;this.raftYaw=0;this.tick=0;this.time=0}}
+defineTypes(State,{players:{map:Player},loot:{map:Loot},tiles:{map:Tile},raftX:'number',raftZ:'number',raftYaw:'number',tick:'number',time:'float64'});
+let lootId=1;
+class RifRoom extends Room{
+ onCreate(){
+  this.maxClients=4; this.setState(new State()); this.setPatchRate(null); this.queues=new Map(); // патчи шлём сами после тика
+  const t=new Tile(); this.state.tiles.set('0,0',t);
+  for(let i=0;i<8;i++){const l=new Loot();l.x=Math.cos(i)*4;l.z=Math.sin(i)*4;l.y=0.2;this.state.loot.set(String(lootId++),l)}
+  this.onMessage('move',(c,m)=>{if(!this.state.players.has(c.sessionId))return;
+    let q=this.queues.get(c.sessionId);if(!q)this.queues.set(c.sessionId,q=[]);
+    // intent only: clamp step so client cannot teleport
+    const clamp=v=>Math.max(-0.5,Math.min(0.5,+v||0));
+    q.push({dx:clamp(m.dx),dz:clamp(m.dz),yaw:+m.yaw||0,tool:String(m.tool||''),seq:+m.seq||0});
+    if(q.length>10)q.shift()});
+  this.onMessage('throw',(c,m)=>{const p=this.state.players.get(c.sessionId);if(!p)return;
+    const l=new Loot();l.kind=String(m.kind||'wood');l.x=p.x;l.y=1.4;l.z=p.z;
+    const sp=Math.min(12,Math.hypot(+m.vx||0,+m.vz||0)||1),s=sp/(Math.hypot(+m.vx||0,+m.vz||0)||1);
+    l.vx=(+m.vx||0)*s;l.vz=(+m.vz||0)*s;l.vy=Math.max(0,Math.min(6,+m.vy||3));
+    this.state.loot.set(String(lootId++),l)});
+  this.onMessage('tile',(c,m)=>{const gx=m.gx|0,gz=m.gz|0,key=gx+','+gz;
+    if(m.remove){if(!(gx===0&&gz===0))this.state.tiles.delete(key);return}
+    if(this.state.tiles.has(key))return;
+    const near=[...this.state.tiles.values()].some(t=>Math.abs(t.gx-gx)+Math.abs(t.gz-gz)===1);
+    if(!near)return; const t=new Tile();t.gx=gx;t.gz=gz;t.kind=String(m.kind||'wood');t.rot=m.rot|0;
+    this.state.tiles.set(key,t)});
+  this.onMessage('row',(c,m)=>{const a=+m.angle||0;this.state.raftX+=Math.sin(a)*0.6;this.state.raftZ+=Math.cos(a)*0.6});
+  this.onMessage('ping',(c,m)=>c.send('pong',m));
+  this.setSimulationInterval(dt=>this.update(dt/1000),33);
+ }
+ update(dt){this.state.tick++;
+  this.queues.forEach((q,id)=>{const p=this.state.players.get(id);if(!p)return;
+   if(!q.length){q.wait=true;return}
+   if(q.wait){q.wait=false;return} // копим запас в один тик
+   for(let n=q.length>3?2:1;n>0&&q.length;n--){const i=q.shift();
+    p.x+=i.dx;p.z+=i.dz;p.yaw=i.yaw;p.tool=i.tool;p.seq=i.seq}});
+  this.state.loot.forEach(l=>{if(Math.abs(l.vx)+Math.abs(l.vy)+Math.abs(l.vz)<0.01&&l.y<=0.2)return;
+   l.vy-=9.8*dt;l.x+=l.vx*dt;l.y+=l.vy*dt;l.z+=l.vz*dt;l.rot+=dt*4;
+   if(l.y<0.2){l.y=0.2;l.vy*=-0.35;l.vx*=0.7;l.vz*=0.7;if(Math.abs(l.vy)<0.4)l.vy=0}});
+  this.state.time=performance.now();this.broadcastPatch();
+ }
+ onJoin(c){const p=new Player();p.x=this.state.raftX;p.z=this.state.raftZ;this.state.players.set(c.sessionId,p);console.log('join',c.sessionId)}
+ onLeave(c){this.state.players.delete(c.sessionId);this.queues.delete(c.sessionId)}
 }
-const rooms=new Map();let nextId=1;
-const code=()=>{let c;do{c=String(Math.floor(1000+Math.random()*9000))}while(rooms.has(c));return c};
-const send=(ws,o)=>{if(ws.readyState===1)ws.send(JSON.stringify(o))};
-const players=r=>[...r.clients.values()].map(c=>({id:c.id,name:c.name,host:c===r.host}));
-function broadcast(r,o,except){for(const c of r.clients.values())if(c.ws!==except)send(c.ws,o)}
-const srv=http.createServer((req,res)=>{res.writeHead(200,{'Content-Type':'application/json','Access-Control-Allow-Origin':'*'});
- res.end(JSON.stringify({ok:true,rooms:rooms.size,terrain:G8(13,-4)}))});
-const wss=new WebSocketServer({server:srv,path:'/rif'});
-wss.on('connection',ws=>{
- const me={id:String(nextId++),name:'Выживший',ws,room:null};
- ws.on('message',raw=>{let m;try{m=JSON.parse(raw)}catch{return}
-  if(m.type==='create'||m.type==='join'){
-   me.name=String(m.name||'Выживший').slice(0,24);
-   if(m.type==='create'){const r={code:code(),host:me,clients:new Map(),raft:null};rooms.set(r.code,r);me.room=r;r.clients.set(me.id,me);
-    send(ws,{type:'created',id:me.id,code:r.code,players:players(r)});return}
-   const r=rooms.get(String(m.code||''));
-   if(!r)return send(ws,{type:'error',error:'room_not_found'});
-   if(r.clients.size>=4)return send(ws,{type:'error',error:'room_full'});
-   me.room=r;r.clients.set(me.id,me);
-   send(ws,{type:'joined',id:me.id,code:r.code,players:players(r)});
-   broadcast(r,{type:'player_joined',id:me.id,name:me.name},ws);
-   broadcast(r,{type:'players',players:players(r)});return;
-  }
-  const r=me.room;if(!r)return;
-  if(m.type==='input'&&me!==r.host){send(r.host.ws,{...m,from:me.id});return}
-  if(m.type==='snapshot'&&me===r.host){
-   if(m.raft&&!raftBlocked(m.raft))r.raft=m.raft;
-   else if(m.raft&&r.raft)m={...m,raft:{...m.raft,x:r.raft.x,z:r.raft.z,yaw:r.raft.yaw}};
-   broadcast(r,m,ws);return;
-  }
-  if(m.type==='event'){
-   if(m.to){const t=r.clients.get(String(m.to));if(t)send(t.ws,{...m,from:me.id})}
-   else broadcast(r,{...m,from:me.id},ws);
-  }
- });
- ws.on('close',()=>{const r=me.room;if(!r)return;r.clients.delete(me.id);
-  if(me===r.host){broadcast(r,{type:'room_closed'});rooms.delete(r.code)}
-  else{broadcast(r,{type:'player_left',id:me.id});broadcast(r,{type:'players',players:players(r)})}});
-});
-srv.listen(process.env.PORT||3000,()=>console.log('RIF relay on',process.env.PORT||3000,'G8 center',G8(13,-4)));
+const app=express();app.use(cors({origin:['https://imapo-dev.github.io','http://localhost:5173','http://127.0.0.1:5173'],credentials:true}));app.options('*',cors({origin:['https://imapo-dev.github.io','http://localhost:5173','http://127.0.0.1:5173'],credentials:true}));app.use(express.json());
+app.get('/health',(req,res)=>res.json({ok:true,uptime:process.uptime()}));
+app.use(express.static('public'));
+const server=http.createServer(app);
+const gameServer=new Server({transport:new WebSocketTransport({server})});
+gameServer.define('rif',RifRoom);
+const port=process.env.PORT||2567;
+server.listen(port,()=>console.log('RIF Colyseus on',port));
