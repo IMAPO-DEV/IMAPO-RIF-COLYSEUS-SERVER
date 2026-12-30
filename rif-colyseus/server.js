@@ -36,17 +36,20 @@ class RifRoom extends Room{
   const sendMsg=(c,m)=>{try{c.send('msg',m)}catch(e){}};
   const broadcastMsg=(m,except)=>{for(const c of this.clients)if(c!==except)sendMsg(c,m)};
   this._playerList=playerList;this._broadcastMsg=broadcastMsg;
-  const relay=(client,m)=>{
+  const counters={};
+  const relay=(client,m,channel)=>{
     if(!m||typeof m!=='object')return;
-    if(m.type==='input'){const h=this.clients.find(c=>c.sessionId===this.hostId);if(h&&h!==client)sendMsg(h,{...m,from:client.sessionId});return}
-    if(m.type==='snapshot'){
+    const type=channel==='msg'?m.type:channel;
+    counters[type]=(counters[type]||0)+1;
+    if(counters[type]===1||counters[type]%300===0)console.log('relay',type,'via',channel,'count',counters[type],'from',client.sessionId,'host',this.hostId);
+    const sendTo=(c,payload)=>{try{c.send(channel,payload)}catch(e){}};
+    if(type==='input'){const h=this.clients.find(c=>c.sessionId===this.hostId);if(h&&h!==client)sendTo(h,{...m,from:client.sessionId});return}
+    if(type==='snapshot'){
       if(m.raft&&!raftBlocked(m.raft))this.lastRaft=m.raft;
       else if(m.raft&&this.lastRaft)m={...m,raft:{...m.raft,x:this.lastRaft.x,z:this.lastRaft.z,yaw:this.lastRaft.yaw}};
-      broadcastMsg(m,client);return}
-    if(m.type==='event'){
-      if(m.to){const t=this.clients.find(c=>c.sessionId===String(m.to));if(t)sendMsg(t,{...m,from:client.sessionId})}
-      else broadcastMsg({...m,from:client.sessionId},client);return}
-    broadcastMsg({...m,from:client.sessionId},client);
+      for(const c of this.clients)if(c!==client)sendTo(c,m);return}
+    if(type==='event'&&m.to){const t=this.clients.find(c=>c.sessionId===String(m.to));if(t)sendTo(t,{...m,from:client.sessionId});return}
+    for(const c of this.clients)if(c!==client)sendTo(c,{...m,from:client.sessionId});
   };
   this.onMessage('ready',(client,m={})=>{
     if(m&&m.name)this.names.set(client.sessionId,String(m.name).slice(0,24));
@@ -60,12 +63,14 @@ class RifRoom extends Room{
     sendMsg(client,{type:isHost?'created':'joined',...payload});
     broadcastMsg({type:'player_joined',id:client.sessionId,name:this.names.get(client.sessionId)||'Выживший'},client);
     broadcastMsg({type:'players',players:playerList()});
+    for(const c of this.clients){try{c.send('players',playerList())}catch(e){} if(c!==client)try{c.send('player_joined',{id:client.sessionId,name:this.names.get(client.sessionId)||'Выживший',players:playerList()})}catch(e){}}
+    if(!isHost){const h=this.clients.find(c=>c.sessionId===this.hostId);if(h){try{h.send('snapshot_request',{from:client.sessionId})}catch(e){} sendMsg(h,{type:'snapshot_request',from:client.sessionId})}}
     console.log('ready',client.sessionId,'host',isHost,'code',this.code);
   });
-  this.onMessage('msg',(client,m)=>relay(client,m));
+  this.onMessage('msg',(client,m)=>relay(client,m,'msg'));
   for(const t of ['input','snapshot','event','voice','state','hand','hook','tileAct'])
-    this.onMessage(t,(client,m)=>relay(client,{...(m||{}),type:t}));
-  this.onMessage('*',(client,type,m)=>{console.log('relay',type);relay(client,{...(m||{}),type})});
+    this.onMessage(t,(client,m)=>relay(client,m||{},t));
+  this.onMessage('*',(client,type,m)=>relay(client,m||{},type));
  this.setState(new State()); this.setPatchRate(null); this.queues=new Map(); // патчи шлём сами после тика
   const t=new Tile(); this.state.tiles.set('0,0',t);
   for(let i=0;i<8;i++){const l=new Loot();l.x=Math.cos(i)*4;l.z=Math.sin(i)*4;l.y=0.2;this.state.loot.set(String(lootId++),l)}
