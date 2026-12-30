@@ -10,10 +10,63 @@ class Tile extends Schema{constructor(){super();this.gx=0;this.gz=0;this.kind='w
 defineTypes(Tile,{gx:'number',gz:'number',kind:'string',rot:'number'});
 class State extends Schema{constructor(){super();this.players=new MapSchema();this.loot=new MapSchema();this.tiles=new MapSchema();this.raftX=0;this.raftZ=0;this.raftYaw=0;this.tick=0;this.time=0}}
 defineTypes(State,{players:{map:Player},loot:{map:Loot},tiles:{map:Tile},raftX:'number',raftZ:'number',raftYaw:'number',tick:'number',time:'float64'});
+
+const c8={x:13,z:-4,rx:11,rz:8.5};
+const clampN=(v,a,b)=>Math.min(b,Math.max(a,v));
+const V8=(a,b,v)=>{let e=clampN((v-a)/(b-a),0,1);return e*e*(3-2*e)};
+const fJ=(x,z)=>(Math.sin(x*1.7+z*0.6)*0.5+Math.sin(z*2.3-x*0.8)*0.35+Math.sin((x+z)*0.9)*0.45)/1.3;
+function G8(x,z){let j=(x-c8.x)/c8.rx,e=(z-c8.z)/c8.rz,d=Math.hypot(j,e);
+ return -1.85+Math.pow(Math.max(0,1-d*d),1.35)*4.4+1.5*Math.exp(-((x-15.5)**2+(z+6.5)**2)/16)
+ +fJ(x*0.55,z*0.55)*0.55*V8(1,0.35,d)+2.5*Math.exp(-((x+19)**2+(z+15)**2)/20)}
+function raftBlocked(r){if(!r||![r.x,r.z,r.yaw].every(Number.isFinite))return true;
+ const tiles=Array.isArray(r.tiles)&&r.tiles.length?r.tiles:[{gx:-.5,gz:-.5}];
+ const cs=Math.cos(r.yaw),sn=Math.sin(r.yaw);let sev=-99;
+ for(const t of tiles){const cx=t.gx*1.47,cz=t.gz*1.47,h=1.47/2-0.08;
+  for(const p of [[cx-h,cz-h],[cx+h,cz-h],[cx-h,cz+h],[cx+h,cz+h],[cx,cz-h],[cx,cz+h]])
+   sev=Math.max(sev,G8(r.x+p[0]*cs+p[1]*sn,r.z-p[0]*sn+p[1]*cs));}
+ return sev>-0.32}
 let lootId=1;
 class RifRoom extends Room{
- onCreate(){
-  this.maxClients=4; this.setState(new State()); this.setPatchRate(null); this.queues=new Map(); // патчи шлём сами после тика
+ onCreate(options={}){
+  this.maxClients=4;
+  this.code=String(options.code||'').replace(/\D/g,'').slice(0,6)||String(Math.floor(100000+Math.random()*900000));
+  this.hostId=null;this.names=new Map();this.lastRaft=null;
+  this.setMetadata({code:this.code});
+  const playerList=()=>this.clients.map(c=>({id:c.sessionId,name:this.names.get(c.sessionId)||'Выживший',host:c.sessionId===this.hostId}));
+  const sendMsg=(c,m)=>{try{c.send('msg',m)}catch(e){}};
+  const broadcastMsg=(m,except)=>{for(const c of this.clients)if(c!==except)sendMsg(c,m)};
+  this._playerList=playerList;this._broadcastMsg=broadcastMsg;
+  const relay=(client,m)=>{
+    if(!m||typeof m!=='object')return;
+    if(m.type==='input'){const h=this.clients.find(c=>c.sessionId===this.hostId);if(h&&h!==client)sendMsg(h,{...m,from:client.sessionId});return}
+    if(m.type==='snapshot'){
+      if(m.raft&&!raftBlocked(m.raft))this.lastRaft=m.raft;
+      else if(m.raft&&this.lastRaft)m={...m,raft:{...m.raft,x:this.lastRaft.x,z:this.lastRaft.z,yaw:this.lastRaft.yaw}};
+      broadcastMsg(m,client);return}
+    if(m.type==='event'){
+      if(m.to){const t=this.clients.find(c=>c.sessionId===String(m.to));if(t)sendMsg(t,{...m,from:client.sessionId})}
+      else broadcastMsg({...m,from:client.sessionId},client);return}
+    broadcastMsg({...m,from:client.sessionId},client);
+  };
+  this.onMessage('ready',(client,m={})=>{
+    if(m&&m.name)this.names.set(client.sessionId,String(m.name).slice(0,24));
+    if(m&&m.code)this.code=String(m.code).replace(/\D/g,'').slice(0,6)||this.code;
+    const wantHost=!!(m&&(m.create||m.host||m.isHost));
+    if(!this.hostId||wantHost&&this.clients.length===1)this.hostId=client.sessionId;
+    const isHost=client.sessionId===this.hostId;
+    const payload={id:client.sessionId,code:this.code,host:isHost,isHost,players:playerList()};
+    client.send('ready',payload);
+    client.send('welcome',payload);
+    sendMsg(client,{type:isHost?'created':'joined',...payload});
+    broadcastMsg({type:'player_joined',id:client.sessionId,name:this.names.get(client.sessionId)||'Выживший'},client);
+    broadcastMsg({type:'players',players:playerList()});
+    console.log('ready',client.sessionId,'host',isHost,'code',this.code);
+  });
+  this.onMessage('msg',(client,m)=>relay(client,m));
+  for(const t of ['input','snapshot','event','voice','state','hand','hook','tileAct'])
+    this.onMessage(t,(client,m)=>relay(client,{...(m||{}),type:t}));
+  this.onMessage('*',(client,type,m)=>{console.log('relay',type);relay(client,{...(m||{}),type})});
+ this.setState(new State()); this.setPatchRate(null); this.queues=new Map(); // патчи шлём сами после тика
   const t=new Tile(); this.state.tiles.set('0,0',t);
   for(let i=0;i<8;i++){const l=new Loot();l.x=Math.cos(i)*4;l.z=Math.sin(i)*4;l.y=0.2;this.state.loot.set(String(lootId++),l)}
   this.onMessage('move',(c,m)=>{if(!this.state.players.has(c.sessionId))return;
@@ -48,8 +101,8 @@ class RifRoom extends Room{
    if(l.y<0.2){l.y=0.2;l.vy*=-0.35;l.vx*=0.7;l.vz*=0.7;if(Math.abs(l.vy)<0.4)l.vy=0}});
   this.state.time=performance.now();this.broadcastPatch();
  }
- onJoin(c){const p=new Player();p.x=this.state.raftX;p.z=this.state.raftZ;this.state.players.set(c.sessionId,p);console.log('join',c.sessionId)}
- onLeave(c){this.state.players.delete(c.sessionId);this.queues.delete(c.sessionId)}
+ onJoin(c,options={}){if(options&&options.name)this.names.set(c.sessionId,String(options.name).slice(0,24));if(!this.hostId)this.hostId=c.sessionId;const p=new Player();p.x=this.state.raftX;p.z=this.state.raftZ;this.state.players.set(c.sessionId,p);console.log('join',c.sessionId)}
+ onLeave(c){const wasHost=c.sessionId===this.hostId;this.state.players.delete(c.sessionId);this.queues.delete(c.sessionId);this.names.delete(c.sessionId);if(wasHost){this._broadcastMsg({type:'room_closed'});this.disconnect()}else{this._broadcastMsg({type:'player_left',id:c.sessionId});this._broadcastMsg({type:'players',players:this._playerList()})}}
 }
 const app=express();app.use(cors({origin:['https://imapo-dev.github.io','http://localhost:5173','http://127.0.0.1:5173'],credentials:true}));app.options('*',cors({origin:['https://imapo-dev.github.io','http://localhost:5173','http://127.0.0.1:5173'],credentials:true}));app.use(express.json());
 app.get('/health',(req,res)=>res.json({ok:true,uptime:process.uptime()}));
