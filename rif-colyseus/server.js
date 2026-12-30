@@ -30,7 +30,7 @@ class RifRoom extends Room{
  onCreate(options={}){
   this.maxClients=4;
   this.code=String(options.code||'').replace(/\D/g,'').slice(0,6)||String(Math.floor(100000+Math.random()*900000));
-  this.hostId=null;this.names=new Map();this.lastRaft=null;this.latestInputs=new Map();this._loggedInput=false;this.version=null;
+  this.hostId=null;this.names=new Map();this.lastRaft=null;this.latestInputs=new Map();this.world=null;this._loggedInput=false;this.version=null;
   this.setMetadata({code:this.code});roomRegistry.set(this.code,this);
   const playerList=()=>this.clients.map(c=>({id:c.sessionId,name:this.names.get(c.sessionId)||'Выживший',host:c.sessionId===this.hostId}));
   const sendMsg=(c,m)=>{try{c.send('msg',m)}catch(e){}};
@@ -56,10 +56,15 @@ class RifRoom extends Room{
       const raft=(st&&st.raft)||m.raft;
       if(raft&&Number.isFinite(raft.x)&&Number.isFinite(raft.z)&&!raftBlocked(raft)){this.lastRaft=raft;if(this.state){this.state.raftX=raft.x;this.state.raftZ=raft.z;this.state.raftYaw=raft.yaw||0}}
       for(const c of this.clients)if(c!==client)sendTo(c,{...m,from:client.sessionId});return}
-    if(type==='snapshot'){
-      if(m.raft&&!raftBlocked(m.raft))this.lastRaft=m.raft;
-      else if(m.raft&&this.lastRaft)m={...m,raft:{...m.raft,x:this.lastRaft.x,z:this.lastRaft.z,yaw:this.lastRaft.yaw}};
-      for(const c of this.clients)if(c!==client)sendTo(c,m);return}
+    if(type==='snapshot'||type==='control'){
+      if(client.sessionId===this.hostId&&(m.raft||m.loot)){
+        let raft=m.raft;
+        if(raft&&raftBlocked(raft)&&this.lastRaft)raft={...raft,x:this.lastRaft.x,z:this.lastRaft.z,yaw:this.lastRaft.yaw};
+        else if(raft)this.lastRaft=raft;
+        this.world={raft,loot:Array.isArray(m.loot)?m.loot:[],paused:m.paused,weather:m.weather,hour:m.hour,autoplay:m.autoplay,hostTime:m.hostTime};
+        if(counters[type]===1)console.log('world from host raft',JSON.stringify(raft),'loot',this.world.loot.length);
+      }
+      return}
     if(type==='event'&&m.to){const t=this.clients.find(c=>c.sessionId===String(m.to));if(t)sendTo(t,{...m,from:client.sessionId});return}
     for(const c of this.clients)if(c!==client)sendTo(c,{...m,from:client.sessionId});
   };
@@ -80,7 +85,7 @@ class RifRoom extends Room{
     console.log('ready',client.sessionId,'host',isHost,'code',this.code);
   });
   this.onMessage('msg',(client,m)=>relay(client,m,'msg'));
-  for(const t of ['input','snapshot','event','voice','state','hand','hook','tileAct'])
+  for(const t of ['input','snapshot','event','voice','state','hand','hook','tileAct','control'])
     this.onMessage(t,(client,m)=>relay(client,m||{},t));
   this.onMessage('*',(client,type,m)=>relay(client,m||{},type));
  this.setState(new State()); this.setPatchRate(null); this.queues=new Map(); // патчи шлём сами после тика
@@ -121,7 +126,11 @@ class RifRoom extends Room{
     const players={};this.latestInputs.forEach((st,id)=>players[id]={...st,id,name:this.names.get(id)||'Выживший',clothing:(st.clothing&&Number.isFinite(st.clothing.variant))?st.clothing:{item:'shirt',variant:id===this.hostId?0:1}});
     const hostSt=this.latestInputs.get(this.hostId)||{};
     const snap={type:'snapshot',version:this.version||hostSt.version||null,from:this.hostId,hostId:this.hostId,host:this.hostId,players,
-      hostTime:this.state.time,t:Date.now(),tick:this.state.tick};
+      hostTime:(this.world&&typeof this.world.hostTime==='number')?this.world.hostTime:this.state.time/1000,
+      raft:this.world?this.world.raft:undefined,loot:this.world?this.world.loot:undefined,
+      paused:this.world?this.world.paused:undefined,weather:this.world?this.world.weather:undefined,
+      hour:this.world?this.world.hour:undefined,autoplay:this.world?this.world.autoplay:undefined,
+      t:Date.now(),tick:this.state.tick};
     this.broadcast('snapshot',snap);
   }
   this.broadcastPatch();
