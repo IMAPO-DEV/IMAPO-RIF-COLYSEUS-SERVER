@@ -14,7 +14,7 @@ const cv=document.getElementById('c'),ctx=cv.getContext('2d');let W,H;
 const rs=()=>{W=cv.width=innerWidth;H=cv.height=innerHeight};addEventListener('resize',rs);rs();
 const endpoint=location.protocol==='https:'?'wss://'+location.host:'ws://'+location.host;
 let room,keys={},ping=0,seq=0,joy={x:0,y:0},me=null,acc={x:0,z:0},corr={x:0,z:0};
-const pending=[],snaps={};let lastTick=-1,lastFrame=performance.now(),lastSnapT=0,bufMs=180,jitter=0,maxGap=0,gaps=0,gapReset=0;
+const pending=[],snaps={};let lastTick=-1,lastFrame=performance.now(),lastSnapT=0,bufMs=120,jitter=0,maxGap=0,gaps=0,clockOff=null;
 (async()=>{try{room=await new Colyseus.Client(endpoint).joinOrCreate('rif');
  document.getElementById('hud').firstChild.textContent='В комнате '+room.roomId+' · id '+room.sessionId.slice(0,6)+' ';
  setInterval(()=>room.send('ping',Date.now()),1000);
@@ -43,11 +43,14 @@ setInterval(()=>{if(!room||!room.state.players)return;const p=room.state.players
  if(Math.hypot(corr.x,corr.z)>1.5){me.x=x;me.z=z;corr={x:0,z:0}}
 },33);
 function sample(s,now){if(s.tick===lastTick)return;lastTick=s.tick;
+ const st=s.tick*33.333,off=now-st;
+ if(clockOff===null||off<clockOff)clockOff=off;else clockOff+=(off-clockOff)*0.002;
  if(lastSnapT){const gap=now-lastSnapT;jitter=jitter*0.9+Math.abs(gap-33)*0.1;
-  bufMs=Math.max(140,Math.min(450,140+jitter*3));if(gap>90)gaps++;if(gap>maxGap)maxGap=gap}lastSnapT=now;
+  bufMs=Math.max(90,Math.min(300,90+jitter*3));if(gap>90)gaps++;if(gap>maxGap)maxGap=gap}lastSnapT=now;
+ now=st;
  s.players.forEach((pl,id)=>{if(id===room.sessionId)return;const b=snaps[id]=snaps[id]||[];b.push({t:now,x:pl.x,z:pl.z});while(b.length>24)b.shift()});
  s.loot.forEach((l,id)=>{const b=snaps['L'+id]=snaps['L'+id]||[];b.push({t:now,x:l.x,z:l.z,y:l.y,rot:l.rot});while(b.length>24)b.shift()})}
-function interp(buf,now){if(!buf||!buf.length)return null;const rt=now-bufMs;
+function interp(buf,now){if(!buf||!buf.length||clockOff===null)return null;const rt=(now-clockOff)-bufMs;
  if(rt<=buf[0].t)return buf[0];
  for(let i=1;i<buf.length;i++)if(buf[i].t>=rt){const a=buf[i-1],b=buf[i],f=(rt-a.t)/Math.max(1,b.t-a.t);
   return{x:a.x+(b.x-a.x)*f,z:a.z+(b.z-a.z)*f,y:(a.y||0)+((b.y||0)-(a.y||0))*f,rot:(a.rot||0)+((b.rot||0)-(a.rot||0))*f}}
