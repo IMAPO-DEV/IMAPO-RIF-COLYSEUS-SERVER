@@ -117,6 +117,13 @@ class RifRoom extends Room{
    l.vy-=9.8*dt;l.x+=l.vx*dt;l.y+=l.vy*dt;l.z+=l.vz*dt;l.rot+=dt*4;
    if(l.y<0.2){l.y=0.2;l.vy*=-0.35;l.vx*=0.7;l.vz*=0.7;if(Math.abs(l.vy)<0.4)l.vy=0}});
   this.state.time=performance.now();
+  if(this.latestInputs&&this.latestInputs.size){
+    const players={};this.latestInputs.forEach((st,id)=>players[id]=st);
+    const hostSt=this.latestInputs.get(this.hostId)||{};
+    const snap={type:'snapshot',version:this.version||hostSt.version||null,players,
+      hostTime:this.state.time,t:Date.now(),tick:this.state.tick};
+    this.broadcast('snapshot',snap);
+  }
   this.broadcastPatch();
  }
  onDispose(){if(roomRegistry.get(this.code)===this)roomRegistry.delete(this.code)}
