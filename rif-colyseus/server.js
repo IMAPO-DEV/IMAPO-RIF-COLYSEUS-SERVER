@@ -2,7 +2,7 @@
 // RIF Colyseus server, stage 1: server simulates raft + players.
 // Loot/tiles/pause/weather still come from the room leader client (control messages).
 const express=require('express'); const cors=require('cors'); const http=require('http');
-const {Server,Room}=require('colyseus'); const {WebSocketTransport}=require('@colyseus/ws-transport');
+const {Server,Room,matchMaker}=require('colyseus'); const {WebSocketTransport}=require('@colyseus/ws-transport');
 const num=(v,d=0)=>{v=+v;return Number.isFinite(v)?v:d};
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 
@@ -136,6 +136,10 @@ class RifRoom extends Room{
 }
 const app=express();app.use(cors({origin:true,credentials:true}));app.options('*',cors({origin:true,credentials:true}));app.use(express.json());
 app.get('/health',(req,res)=>res.json({ok:true,uptime:process.uptime()}));
+app.get('/rooms',async(req,res)=>{
+ try{const rooms=await matchMaker.query({name:'rif'});
+  res.json(rooms.map(r=>({roomId:r.roomId,metadata:r.metadata,clients:r.clients,maxClients:r.maxClients})))}
+ catch(e){console.error('rooms query failed',e);res.status(500).json([])}});
 const server=http.createServer(app);
 const gameServer=new Server({express:app,transport:new WebSocketTransport({server})});
 gameServer.define('rif',RifRoom);
