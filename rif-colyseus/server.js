@@ -1,61 +1,143 @@
 
+// RIF Colyseus server, stage 1: server simulates raft + players.
+// Loot/tiles/pause/weather still come from the room leader client (control messages).
 const express=require('express'); const cors=require('cors'); const http=require('http');
 const {Server,Room}=require('colyseus'); const {WebSocketTransport}=require('@colyseus/ws-transport');
-const {Schema,MapSchema,defineTypes}=require('@colyseus/schema');
-class Player extends Schema{constructor(){super();this.x=0;this.y=1;this.z=0;this.yaw=0;this.tool='';this.seq=0}}
-defineTypes(Player,{x:'number',y:'number',z:'number',yaw:'number',tool:'string',seq:'number'});
-class Loot extends Schema{constructor(){super();this.kind='wood';this.x=0;this.y=0;this.z=0;this.vx=0;this.vy=0;this.vz=0;this.rot=0;this.count=1}}
-defineTypes(Loot,{kind:'string',x:'number',y:'number',z:'number',vx:'number',vy:'number',vz:'number',rot:'number',count:'number'});
-class Tile extends Schema{constructor(){super();this.gx=0;this.gz=0;this.kind='wood';this.rot=0}}
-defineTypes(Tile,{gx:'number',gz:'number',kind:'string',rot:'number'});
-class State extends Schema{constructor(){super();this.players=new MapSchema();this.loot=new MapSchema();this.tiles=new MapSchema();this.raftX=0;this.raftZ=0;this.raftYaw=0;this.tick=0;this.time=0}}
-defineTypes(State,{players:{map:Player},loot:{map:Loot},tiles:{map:Tile},raftX:'number',raftZ:'number',raftYaw:'number',tick:'number',time:'float64'});
-let lootId=1;
+const num=(v,d=0)=>{v=+v;return Number.isFinite(v)?v:d};
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+
 class RifRoom extends Room{
- onCreate(){
-  this.maxClients=4; this.setState(new State()); this.setPatchRate(null); this.queues=new Map(); // патчи шлём сами после тика
-  const t=new Tile(); this.state.tiles.set('0,0',t);
-  for(let i=0;i<8;i++){const l=new Loot();l.x=Math.cos(i)*4;l.z=Math.sin(i)*4;l.y=0.2;this.state.loot.set(String(lootId++),l)}
-  this.onMessage('move',(c,m)=>{if(!this.state.players.has(c.sessionId))return;
-    let q=this.queues.get(c.sessionId);if(!q)this.queues.set(c.sessionId,q=[]);
-    // intent only: clamp step so client cannot teleport
-    const clamp=v=>Math.max(-0.5,Math.min(0.5,+v||0));
-    q.push({dx:clamp(m.dx),dz:clamp(m.dz),yaw:+m.yaw||0,tool:String(m.tool||''),seq:+m.seq||0});
-    if(q.length>10)q.shift()});
-  this.onMessage('throw',(c,m)=>{const p=this.state.players.get(c.sessionId);if(!p)return;
-    const l=new Loot();l.kind=String(m.kind||'wood');l.x=p.x;l.y=1.4;l.z=p.z;
-    const sp=Math.min(12,Math.hypot(+m.vx||0,+m.vz||0)||1),s=sp/(Math.hypot(+m.vx||0,+m.vz||0)||1);
-    l.vx=(+m.vx||0)*s;l.vz=(+m.vz||0)*s;l.vy=Math.max(0,Math.min(6,+m.vy||3));
-    this.state.loot.set(String(lootId++),l)});
-  this.onMessage('tile',(c,m)=>{const gx=m.gx|0,gz=m.gz|0,key=gx+','+gz;
-    if(m.remove){if(!(gx===0&&gz===0))this.state.tiles.delete(key);return}
-    if(this.state.tiles.has(key))return;
-    const near=[...this.state.tiles.values()].some(t=>Math.abs(t.gx-gx)+Math.abs(t.gz-gz)===1);
-    if(!near)return; const t=new Tile();t.gx=gx;t.gz=gz;t.kind=String(m.kind||'wood');t.rot=m.rot|0;
-    this.state.tiles.set(key,t)});
-  this.onMessage('row',(c,m)=>{const a=+m.angle||0;this.state.raftX+=Math.sin(a)*0.6;this.state.raftZ+=Math.cos(a)*0.6});
-  this.onMessage('ping',(c,m)=>c.send('pong',m));
-  this.setSimulationInterval(dt=>this.update(dt/1000),33);
+ onCreate(options){
+  this.maxClients=4;
+  this.code=String(options.code||'').toUpperCase();
+  this.version=options.version||null;
+  this.setMetadata({code:this.code});
+  this.leaderId=null;
+  this.players=new Map(); // id -> {id,name,state,lastInputAt,clothing}
+  this.raft={x:0,y:0,z:0,yaw:0,vx:0,vz:0,vyaw:0,tx:0,tz:0,tyaw:0,init:false};
+  this.tiles=null; this.loot=[]; this.paused=false;
+  this.weather='clear'; this.hour=10.4; this.autoplay=true; this.clothing={};
+  this.time=0; this.snapAcc=0;
+  this.onMessage('ready',(c)=>this.sendWelcome(c));
+  this.onMessage('input',(c,m)=>this.onInput(c,m&&m.state));
+  this.onMessage('control',(c,m)=>this.onControl(c,m||{}));
+  this.onMessage('event',(c,m)=>{
+    if(!m)return;
+    if(m.kind==='ping'){c.send('event',{kind:'pong',t:m.t,from:c.sessionId});return}
+    if(m.kind==='voice'){this.broadcast('event',{kind:'voice',line:m.line,seq:m.seq,who:c.sessionId,from:c.sessionId},{except:c})}
+  });
+  this.setSimulationInterval(dt=>this.tick(Math.min(dt/1000,0.05)),33);
  }
- update(dt){this.state.tick++;
-  this.queues.forEach((q,id)=>{const p=this.state.players.get(id);if(!p)return;
-   if(!q.length){q.wait=true;return}
-   if(q.wait){q.wait=false;return} // копим запас в один тик
-   for(let n=q.length>3?2:1;n>0&&q.length;n--){const i=q.shift();
-    p.x+=i.dx;p.z+=i.dz;p.yaw=i.yaw;p.tool=i.tool;p.seq=i.seq}});
-  this.state.loot.forEach(l=>{if(Math.abs(l.vx)+Math.abs(l.vy)+Math.abs(l.vz)<0.01&&l.y<=0.2)return;
-   l.vy-=9.8*dt;l.x+=l.vx*dt;l.y+=l.vy*dt;l.z+=l.vz*dt;l.rot+=dt*4;
-   if(l.y<0.2){l.y=0.2;l.vy*=-0.35;l.vx*=0.7;l.vz*=0.7;if(Math.abs(l.vy)<0.4)l.vy=0}});
-  this.state.time=performance.now();this.broadcastPatch();
+ playerList(){return [...this.players.values()].map(p=>({id:p.id,name:p.name,host:p.id===this.leaderId}))}
+ sendWelcome(c){
+  const p=this.players.get(c.sessionId); if(!p||p.welcomed)return; p.welcomed=true;
+  c.send(p.created?'created':'joined',{id:c.sessionId,code:this.code,leader:c.sessionId===this.leaderId,players:this.playerList()});
+  this.broadcast('players',{players:this.playerList()});
  }
- onJoin(c){const p=new Player();p.x=this.state.raftX;p.z=this.state.raftZ;this.state.players.set(c.sessionId,p);console.log('join',c.sessionId)}
- onLeave(c){this.state.players.delete(c.sessionId);this.queues.delete(c.sessionId)}
+ onJoin(c,options){
+  if(this.version&&options.version&&options.version!==this.version)throw new Error('version_mismatch');
+  if(!this.version)this.version=options.version||null;
+  const created=this.players.size===0;
+  if(created)this.leaderId=c.sessionId;
+  this.players.set(c.sessionId,{id:c.sessionId,name:String(options.name||'Выживший').slice(0,24),
+    created,welcomed:false,state:null,lastInputAt:0,
+    clothing:{item:'shirt',variant:this.players.size%4}});
+  this.broadcast('player_joined',{id:c.sessionId,name:this.players.get(c.sessionId).name},{except:c});
+ }
+ onLeave(c){
+  const wasLeader=c.sessionId===this.leaderId;
+  this.players.delete(c.sessionId);
+  this.broadcast('player_left',{id:c.sessionId});
+  if(wasLeader&&this.players.size){
+    this.leaderId=[...this.players.keys()][0];
+    this.broadcast('leader',{id:this.leaderId});
+    this.broadcast('players',{players:this.playerList()});
+  }
+ }
+ onControl(c,m){
+  if(c.sessionId!==this.leaderId)return;
+  if(typeof m.paused==='boolean')this.paused=m.paused;
+  if(['clear','cloudy','rain'].includes(m.weather))this.weather=m.weather;
+  if(Number.isFinite(+m.hour))this.hour=((+m.hour)%24+24)%24;
+  if(typeof m.autoplay==='boolean')this.autoplay=m.autoplay;
+  if(Array.isArray(m.tiles))this.tiles=m.tiles;
+  if(Array.isArray(m.loot))this.loot=m.loot;
+  if(m.clothing&&typeof m.clothing==='object')this.clothing=m.clothing;
+  // first control from leader seeds raft spawn; after that server owns raft
+  if(!this.raft.init&&m.raft){
+    this.raft.x=num(m.raft.x);this.raft.z=num(m.raft.z);this.raft.y=num(m.raft.y);
+    this.raft.yaw=num(m.raft.yaw);this.raft.init=true;
+  }
+ }
+ onInput(c,st){
+  const p=this.players.get(c.sessionId); if(!p||!st||typeof st!=='object')return;
+  if(this.version&&st.version&&st.version!==this.version)return;
+  const now=Date.now(),dt=p.lastInputAt?clamp((now-p.lastInputAt)/1000,0.005,0.5):0.05;
+  p.lastInputAt=now;
+  const prev=p.state;
+  let x=num(st.x),y=num(st.y),z=num(st.z);
+  if(st.onRaft&&st.raftLocal&&this.raft.init){
+    // authoritative carry: world pos from raft transform + local offset
+    const lx=clamp(num(st.raftLocal.x),-6,6),lz=clamp(num(st.raftLocal.z),-6,6);
+    const cs=Math.cos(this.raft.yaw),sn=Math.sin(this.raft.yaw);
+    x=this.raft.x+lx*cs+lz*sn; z=this.raft.z-lx*sn+lz*cs;
+  }else if(prev){
+    // clamp horizontal speed: run ~3.65 + raft speed + slack
+    const maxD=(5.2+Math.hypot(this.raft.vx,this.raft.vz))*dt+0.4;
+    const dx=x-prev.x,dz=z-prev.z,d=Math.hypot(dx,dz);
+    if(d>maxD){x=prev.x+dx/d*maxD;z=prev.z+dz/d*maxD}
+    y=clamp(y,prev.y-6*dt-0.4,prev.y+6*dt+0.4);
+  }
+  p.state={...st,x,y,z};
+  // leader still applies loot/hook/tile actions locally (stage 1)
+  if(this.leaderId&&c.sessionId!==this.leaderId){
+    const leader=this.clients.find(cl=>cl.sessionId===this.leaderId);
+    if(leader)leader.send('input',{from:c.sessionId,state:p.state});
+  }
+ }
+ tick(dt){
+  this.time+=dt;
+  if(!this.paused)this.stepRaft(dt);
+  this.snapAcc+=dt;
+  if(this.snapAcc>=0.05){this.snapAcc=0;this.sendSnapshot()}
+ }
+ stepRaft(dt){
+  const r=this.raft,now=Date.now();let tx=0,tz=0,tyaw=0;
+  for(const p of this.players.values()){
+    const row=p.state&&p.state.row;
+    if(!row||!row.active||now-p.lastInputAt>900)continue;
+    const dx=num(row.dx),dz=num(row.dz),d=Math.hypot(dx,dz);if(d<0.01)continue;
+    tx+=dx/d*2.6;tz+=dz/d*2.6;
+    const want=Math.atan2(dx,dz);
+    const diff=Math.atan2(Math.sin(want-r.yaw),Math.cos(want-r.yaw));
+    tyaw+=diff*0.55-(num(row.side))*0.22;
+  }
+  const tk=1-Math.exp(-dt*2.0);
+  r.tx+=(tx-r.tx)*tk;r.tz+=(tz-r.tz)*tk;r.tyaw+=(tyaw-r.tyaw)*tk;
+  r.vx+=r.tx*dt;r.vz+=r.tz*dt;r.vyaw+=r.tyaw*dt;
+  const drag=Math.exp(-0.5*dt);r.vx*=drag;r.vz*=drag;r.vyaw*=Math.exp(-1.4*dt);
+  const sp=Math.hypot(r.vx,r.vz);
+  if(sp>2.3){r.vx*=2.3/sp;r.vz*=2.3/sp}
+  if(sp<0.01&&tx===0&&tz===0){r.vx=0;r.vz=0}
+  r.x+=r.vx*dt;r.z+=r.vz*dt;r.yaw+=r.vyaw*dt;
+  // NOTE: no terrain collision on server yet (stage 2, with world on server)
+ }
+ sendSnapshot(){
+  const players={};
+  for(const p of this.players.values()){
+    if(!p.state)continue;
+    players[p.id]={...p.state,clothing:this.clothing[p.id]||p.clothing};
+  }
+  this.broadcast('snapshot',{version:this.version,paused:this.paused,weather:this.weather,
+    hour:this.hour,autoplay:this.autoplay,hostTime:this.time,
+    raft:{x:this.raft.x,y:this.raft.y,z:this.raft.z,roll:0,pitch:0,yaw:this.raft.yaw,tiles:this.tiles},
+    loot:this.loot,players,t:Date.now()});
+ }
 }
 const app=express();app.use(cors());app.use(express.json());
 app.get('/health',(req,res)=>res.json({ok:true,uptime:process.uptime()}));
-app.use(express.static('public'));
 const server=http.createServer(app);
 const gameServer=new Server({transport:new WebSocketTransport({server})});
 gameServer.define('rif',RifRoom);
 const port=process.env.PORT||2567;
-server.listen(port,()=>console.log('RIF Colyseus on',port));
+server.listen(port,()=>console.log('RIF Colyseus stage1 on',port));
