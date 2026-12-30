@@ -8,18 +8,20 @@ class Loot extends Schema{constructor(){super();this.kind='wood';this.x=0;this.y
 defineTypes(Loot,{kind:'string',x:'number',y:'number',z:'number',vx:'number',vy:'number',vz:'number',rot:'number',count:'number'});
 class Tile extends Schema{constructor(){super();this.gx=0;this.gz=0;this.kind='wood';this.rot=0}}
 defineTypes(Tile,{gx:'number',gz:'number',kind:'string',rot:'number'});
-class State extends Schema{constructor(){super();this.players=new MapSchema();this.loot=new MapSchema();this.tiles=new MapSchema();this.raftX=0;this.raftZ=0;this.raftYaw=0;this.tick=0}}
-defineTypes(State,{players:{map:Player},loot:{map:Loot},tiles:{map:Tile},raftX:'number',raftZ:'number',raftYaw:'number',tick:'number'});
+class State extends Schema{constructor(){super();this.players=new MapSchema();this.loot=new MapSchema();this.tiles=new MapSchema();this.raftX=0;this.raftZ=0;this.raftYaw=0;this.tick=0;this.time=0}}
+defineTypes(State,{players:{map:Player},loot:{map:Loot},tiles:{map:Tile},raftX:'number',raftZ:'number',raftYaw:'number',tick:'number',time:'float64'});
 let lootId=1;
 class RifRoom extends Room{
  onCreate(){
-  this.maxClients=4; this.setState(new State()); this.setPatchRate(33);
+  this.maxClients=4; this.setState(new State()); this.setPatchRate(null); this.queues=new Map(); // патчи шлём сами после тика
   const t=new Tile(); this.state.tiles.set('0,0',t);
   for(let i=0;i<8;i++){const l=new Loot();l.x=Math.cos(i)*4;l.z=Math.sin(i)*4;l.y=0.2;this.state.loot.set(String(lootId++),l)}
-  this.onMessage('move',(c,m)=>{const p=this.state.players.get(c.sessionId);if(!p)return;
+  this.onMessage('move',(c,m)=>{if(!this.state.players.has(c.sessionId))return;
+    let q=this.queues.get(c.sessionId);if(!q)this.queues.set(c.sessionId,q=[]);
     // intent only: clamp step so client cannot teleport
-    const dx=Math.max(-0.5,Math.min(0.5,+m.dx||0)),dz=Math.max(-0.5,Math.min(0.5,+m.dz||0));
-    p.x+=dx;p.z+=dz;p.yaw=+m.yaw||0;p.tool=String(m.tool||'');p.seq=+m.seq||0});
+    const clamp=v=>Math.max(-0.5,Math.min(0.5,+v||0));
+    q.push({dx:clamp(m.dx),dz:clamp(m.dz),yaw:+m.yaw||0,tool:String(m.tool||''),seq:+m.seq||0});
+    if(q.length>10)q.shift()});
   this.onMessage('throw',(c,m)=>{const p=this.state.players.get(c.sessionId);if(!p)return;
     const l=new Loot();l.kind=String(m.kind||'wood');l.x=p.x;l.y=1.4;l.z=p.z;
     const sp=Math.min(12,Math.hypot(+m.vx||0,+m.vz||0)||1),s=sp/(Math.hypot(+m.vx||0,+m.vz||0)||1);
@@ -36,12 +38,18 @@ class RifRoom extends Room{
   this.setSimulationInterval(dt=>this.update(dt/1000),33);
  }
  update(dt){this.state.tick++;
+  this.queues.forEach((q,id)=>{const p=this.state.players.get(id);if(!p)return;
+   if(!q.length){q.wait=true;return}
+   if(q.wait){q.wait=false;return} // копим запас в один тик
+   for(let n=q.length>3?2:1;n>0&&q.length;n--){const i=q.shift();
+    p.x+=i.dx;p.z+=i.dz;p.yaw=i.yaw;p.tool=i.tool;p.seq=i.seq}});
   this.state.loot.forEach(l=>{if(Math.abs(l.vx)+Math.abs(l.vy)+Math.abs(l.vz)<0.01&&l.y<=0.2)return;
    l.vy-=9.8*dt;l.x+=l.vx*dt;l.y+=l.vy*dt;l.z+=l.vz*dt;l.rot+=dt*4;
    if(l.y<0.2){l.y=0.2;l.vy*=-0.35;l.vx*=0.7;l.vz*=0.7;if(Math.abs(l.vy)<0.4)l.vy=0}});
+  this.state.time=performance.now();this.broadcastPatch();
  }
  onJoin(c){const p=new Player();p.x=this.state.raftX;p.z=this.state.raftZ;this.state.players.set(c.sessionId,p);console.log('join',c.sessionId)}
- onLeave(c){this.state.players.delete(c.sessionId)}
+ onLeave(c){this.state.players.delete(c.sessionId);this.queues.delete(c.sessionId)}
 }
 const app=express();app.use(cors());app.use(express.json());
 app.get('/health',(req,res)=>res.json({ok:true,uptime:process.uptime()}));
