@@ -54,7 +54,13 @@ class RifRoom extends Room{
       const p=this.state&&this.state.players.get(client.sessionId);
       if(p&&st){if(Number.isFinite(st.x))p.x=st.x;if(Number.isFinite(st.y))p.y=st.y;if(Number.isFinite(st.z))p.z=st.z;if(Number.isFinite(st.f))p.yaw=st.f;if(Number.isFinite(st.yaw))p.yaw=st.yaw}
       const raft=(st&&st.raft)||m.raft;
-      if(raft&&Number.isFinite(raft.x)&&Number.isFinite(raft.z)&&!raftBlocked(raft)){this.lastRaft=raft;if(this.state){this.state.raftX=raft.x;this.state.raftZ=raft.z;this.state.raftYaw=raft.yaw||0}}
+      if(raft&&client.sessionId===this.hostId&&Number.isFinite(raft.x)&&Number.isFinite(raft.z)){
+        let r=raft;
+        if(raftBlocked(r)&&this.lastRaft)r={...r,x:this.lastRaft.x,z:this.lastRaft.z,yaw:this.lastRaft.yaw};
+        else this.lastRaft=r;
+        this.world={...(this.world||{}),raft:r};
+        if(counters[type]===1)console.log('raft from host input',JSON.stringify(r));
+        if(this.state){this.state.raftX=r.x;this.state.raftZ=r.z;this.state.raftYaw=r.yaw||0}}
       for(const c of this.clients)if(c!==client)sendTo(c,{...m,from:client.sessionId});return}
     if(type==='snapshot'||type==='control'){
       if(client.sessionId===this.hostId&&(m.raft||m.loot)){
