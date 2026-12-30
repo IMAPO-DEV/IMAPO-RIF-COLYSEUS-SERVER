@@ -69,13 +69,13 @@ class RifRoom extends Room{
     const wantHost=!!(m&&(m.create||m.host||m.isHost));
     if(!this.hostId||wantHost&&this.clients.length===1)this.hostId=client.sessionId;
     const isHost=client.sessionId===this.hostId;
-    const payload={id:client.sessionId,code:this.code,host:isHost,isHost,players:playerList()};
+    const payload={id:client.sessionId,myId:client.sessionId,sessionId:client.sessionId,code:this.code,host:isHost,isHost,hostId:this.hostId,players:playerList()};
     client.send('ready',payload);
     client.send('welcome',payload);
     sendMsg(client,{type:isHost?'created':'joined',...payload});
     broadcastMsg({type:'player_joined',id:client.sessionId,name:this.names.get(client.sessionId)||'Выживший'},client);
     broadcastMsg({type:'players',players:playerList()});
-    for(const c of this.clients){try{c.send('players',playerList())}catch(e){} if(c!==client)try{c.send('player_joined',{id:client.sessionId,name:this.names.get(client.sessionId)||'Выживший',players:playerList()})}catch(e){}}
+    for(const c of this.clients){try{c.send('players',{players:playerList(),hostId:this.hostId})}catch(e){} if(c!==client)try{c.send('player_joined',{id:client.sessionId,name:this.names.get(client.sessionId)||'Выживший',players:playerList()})}catch(e){}}
     if(!isHost){const h=this.clients.find(c=>c.sessionId===this.hostId);if(h){try{h.send('snapshot_request',{from:client.sessionId})}catch(e){} sendMsg(h,{type:'snapshot_request',from:client.sessionId})}}
     console.log('ready',client.sessionId,'host',isHost,'code',this.code);
   });
@@ -118,9 +118,9 @@ class RifRoom extends Room{
    if(l.y<0.2){l.y=0.2;l.vy*=-0.35;l.vx*=0.7;l.vz*=0.7;if(Math.abs(l.vy)<0.4)l.vy=0}});
   this.state.time=performance.now();
   if(this.latestInputs&&this.latestInputs.size){
-    const players={};this.latestInputs.forEach((st,id)=>players[id]=st);
+    const players={};this.latestInputs.forEach((st,id)=>players[id]={...st,id,name:this.names.get(id)||'Выживший',clothing:st.clothing||{}});
     const hostSt=this.latestInputs.get(this.hostId)||{};
-    const snap={type:'snapshot',version:this.version||hostSt.version||null,players,
+    const snap={type:'snapshot',version:this.version||hostSt.version||null,from:this.hostId,hostId:this.hostId,host:this.hostId,players,
       hostTime:this.state.time,t:Date.now(),tick:this.state.tick};
     this.broadcast('snapshot',snap);
   }
