@@ -41,6 +41,7 @@ class RifRoom extends Room{
     if(!m||typeof m!=='object')return;
     const type=channel==='msg'?m.type:channel;
     counters[type]=(counters[type]||0)+1;
+    if(type==='event'&&counters[type]<=5)console.log('event payload',JSON.stringify(m).slice(0,300));
     if(counters[type]===1||counters[type]%300===0)console.log('relay',type,'via',channel,'count',counters[type],'from',client.sessionId,'host',this.hostId);
     const sendTo=(c,payload)=>{try{c.send(channel,payload)}catch(e){}};
     if(type==='input'){
@@ -54,7 +55,7 @@ class RifRoom extends Room{
       if(p&&st){if(Number.isFinite(st.x))p.x=st.x;if(Number.isFinite(st.y))p.y=st.y;if(Number.isFinite(st.z))p.z=st.z;if(Number.isFinite(st.f))p.yaw=st.f;if(Number.isFinite(st.yaw))p.yaw=st.yaw}
       const raft=(st&&st.raft)||m.raft;
       if(raft&&Number.isFinite(raft.x)&&Number.isFinite(raft.z)&&!raftBlocked(raft)){this.lastRaft=raft;if(this.state){this.state.raftX=raft.x;this.state.raftZ=raft.z;this.state.raftYaw=raft.yaw||0}}
-      const h=this.clients.find(c=>c.sessionId===this.hostId);if(h&&h!==client)sendTo(h,{...m,from:client.sessionId});return}
+      for(const c of this.clients)if(c!==client)sendTo(c,{...m,from:client.sessionId});return}
     if(type==='snapshot'){
       if(m.raft&&!raftBlocked(m.raft))this.lastRaft=m.raft;
       else if(m.raft&&this.lastRaft)m={...m,raft:{...m.raft,x:this.lastRaft.x,z:this.lastRaft.z,yaw:this.lastRaft.yaw}};
@@ -116,13 +117,6 @@ class RifRoom extends Room{
    l.vy-=9.8*dt;l.x+=l.vx*dt;l.y+=l.vy*dt;l.z+=l.vz*dt;l.rot+=dt*4;
    if(l.y<0.2){l.y=0.2;l.vy*=-0.35;l.vx*=0.7;l.vz*=0.7;if(Math.abs(l.vy)<0.4)l.vy=0}});
   this.state.time=performance.now();
-  if(this.latestInputs&&this.latestInputs.size){
-    const players={};this.latestInputs.forEach((st,id)=>players[id]=st);
-    const hostSt=this.latestInputs.get(this.hostId)||{};
-    const snap={type:'snapshot',version:this.version||hostSt.version||null,players,raft:this.lastRaft||hostSt.raft||{x:this.state.raftX,y:0,z:this.state.raftZ,yaw:this.state.raftYaw,roll:0,pitch:0,tiles:hostSt.tiles||null},
-      paused:!!hostSt.paused,weather:hostSt.weather,hour:hostSt.hour,hostTime:this.state.time,t:Date.now(),tick:this.state.tick};
-    this.broadcast('snapshot',snap);
-  }
   this.broadcastPatch();
  }
  onDispose(){if(roomRegistry.get(this.code)===this)roomRegistry.delete(this.code)}
