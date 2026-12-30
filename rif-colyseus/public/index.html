@@ -14,7 +14,7 @@ const cv=document.getElementById('c'),ctx=cv.getContext('2d');let W,H;
 const rs=()=>{W=cv.width=innerWidth;H=cv.height=innerHeight};addEventListener('resize',rs);rs();
 const endpoint=location.protocol==='https:'?'wss://'+location.host:'ws://'+location.host;
 let room,keys={},ping=0,seq=0,joy={x:0,y:0},me=null,acc={x:0,z:0},corr={x:0,z:0};
-const pending=[],snaps={};let lastTick=-1,lastFrame=performance.now(),lastSnapT=0,bufMs=140,jitter=0;
+const pending=[],snaps={};let lastTick=-1,lastFrame=performance.now(),lastSnapT=0,bufMs=180,jitter=0,maxGap=0,gaps=0,gapReset=0;
 (async()=>{try{room=await new Colyseus.Client(endpoint).joinOrCreate('rif');
  document.getElementById('hud').firstChild.textContent='В комнате '+room.roomId+' · id '+room.sessionId.slice(0,6)+' ';
  setInterval(()=>room.send('ping',Date.now()),1000);
@@ -44,7 +44,7 @@ setInterval(()=>{if(!room||!room.state.players)return;const p=room.state.players
 },33);
 function sample(s,now){if(s.tick===lastTick)return;lastTick=s.tick;
  if(lastSnapT){const gap=now-lastSnapT;jitter=jitter*0.9+Math.abs(gap-33)*0.1;
-  bufMs=Math.max(100,Math.min(280,100+jitter*2.5))}lastSnapT=now;
+  bufMs=Math.max(140,Math.min(450,140+jitter*3));if(gap>90)gaps++;if(gap>maxGap)maxGap=gap}lastSnapT=now;
  s.players.forEach((pl,id)=>{if(id===room.sessionId)return;const b=snaps[id]=snaps[id]||[];b.push({t:now,x:pl.x,z:pl.z});while(b.length>24)b.shift()});
  s.loot.forEach((l,id)=>{const b=snaps['L'+id]=snaps['L'+id]||[];b.push({t:now,x:l.x,z:l.z,y:l.y,rot:l.rot});while(b.length>24)b.shift()})}
 function interp(buf,now){if(!buf||!buf.length)return null;const rt=now-bufMs;
