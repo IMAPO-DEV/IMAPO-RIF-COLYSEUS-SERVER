@@ -142,7 +142,7 @@ class RifRoom extends Room{
   this.broadcastPatch();
  }
  onDispose(){if(roomRegistry.get(this.code)===this)roomRegistry.delete(this.code)}
- onJoin(c,options={}){if(options&&options.name)this.names.set(c.sessionId,String(options.name).slice(0,24));if(!this.hostId)this.hostId=c.sessionId;const p=new Player();p.x=this.state.raftX;p.z=this.state.raftZ;this.state.players.set(c.sessionId,p);console.log('join',c.sessionId)}
+ onJoin(c,options={}){const ver=options&&typeof options.version==='string'?options.version:null;if(ver&&!this.version)this.version=ver;else if(this.version&&ver!==this.version)throw new Error('version_mismatch: host '+this.version+', guest '+(ver||'none'));if(options&&options.name)this.names.set(c.sessionId,String(options.name).slice(0,24));if(!this.hostId)this.hostId=c.sessionId;const p=new Player();p.x=this.state.raftX;p.z=this.state.raftZ;this.state.players.set(c.sessionId,p);console.log('join',c.sessionId)}
  onLeave(c){const wasHost=c.sessionId===this.hostId;this.state.players.delete(c.sessionId);this.queues.delete(c.sessionId);this.names.delete(c.sessionId);if(this.latestInputs)this.latestInputs.delete(c.sessionId);if(wasHost){this._broadcastMsg({type:'room_closed'});this.disconnect()}else{this._broadcastMsg({type:'player_left',id:c.sessionId});this._broadcastMsg({type:'players',players:this._playerList()})}}
 }
 const app=express();app.use(cors({origin:['https://imapo-dev.github.io','http://localhost:5173','http://127.0.0.1:5173'],credentials:true}));app.options('*',cors({origin:['https://imapo-dev.github.io','http://localhost:5173','http://127.0.0.1:5173'],credentials:true}));app.use(express.json());
